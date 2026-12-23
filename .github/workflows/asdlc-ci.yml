@@ -46,7 +46,7 @@ jobs:
           pip install semgrep
           semgrep --config p/python --config p/flask --error --verbose
       - name: trivy filesystem
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -77,14 +77,14 @@ jobs:
           tags: metal-music-store-store:ci
           push: false
       - name: Scan cart image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: metal-music-store-cart:ci
           severity: CRITICAL,HIGH
           exit-code: "1"
           ignore-unfixed: true
       - name: Scan store image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: metal-music-store-store:ci
           severity: CRITICAL,HIGH
