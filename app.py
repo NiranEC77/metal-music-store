@@ -1414,6 +1414,10 @@ ADMIN_HTML = '''
 '''
 
 # --- Routes ---
+@app.route('/health')
+def health():
+    return jsonify({'status': 'ok', 'service': 'store'}), 200
+
 @app.route('/')
 def index():
     with get_db_connection() as conn:

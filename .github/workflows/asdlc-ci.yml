@@ -1,0 +1,124 @@
+name: ASDLC CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-integration-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: pytest
+        run: pytest -v
+
+  security-scans:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/gitleaks
+      - name: gitleaks
+        run: gitleaks detect --source . --verbose --redact
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: semgrep
+        run: |
+          pip install semgrep
+          semgrep --config p/python --config p/flask --error --verbose
+      - name: trivy filesystem
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+  build-and-scan-images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build cart image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./cart-service
+          load: true
+          tags: metal-music-store-cart:ci
+          push: false
+      - name: Build store image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: metal-music-store-store:ci
+          push: false
+      - name: Scan cart image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: metal-music-store-cart:ci
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: Scan store image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: metal-music-store-store:ci
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+      - name: SBOM cart
+        uses: anchore/sbom-action@v0
+        with:
+          image: metal-music-store-cart:ci
+          artifact-name: cart-sbom.spdx.json
+      - name: SBOM store
+        uses: anchore/sbom-action@v0
+        with:
+          image: metal-music-store-store:ci
+          artifact-name: store-sbom.spdx.json
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push cart and store images
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TAG="${GITHUB_SHA}"
+          docker tag metal-music-store-cart:ci "ghcr.io/${OWNER}/metal-music-store-cart:${TAG}"
+          docker tag metal-music-store-store:ci "ghcr.io/${OWNER}/metal-music-store-store:${TAG}"
+          docker push "ghcr.io/${OWNER}/metal-music-store-cart:${TAG}"
+          docker push "ghcr.io/${OWNER}/metal-music-store-store:${TAG}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            docker tag metal-music-store-cart:ci "ghcr.io/${OWNER}/metal-music-store-cart:latest"
+            docker tag metal-music-store-store:ci "ghcr.io/${OWNER}/metal-music-store-store:latest"
+            docker push "ghcr.io/${OWNER}/metal-music-store-cart:latest"
+            docker push "ghcr.io/${OWNER}/metal-music-store-store:latest"
+          fi

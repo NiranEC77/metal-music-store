@@ -30,6 +30,10 @@ def init_cart_db():
 
 init_cart_db()
 
+@app.route('/health')
+def health():
+    return jsonify({'status': 'ok', 'service': 'cart'}), 200
+
 @app.route('/')
 def cart():
     # Get session_id from query parameter or session

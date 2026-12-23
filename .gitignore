@@ -46,8 +46,10 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
 ENV/
 .env
+.pytest_cache/
 
 # Database files
 *.db
