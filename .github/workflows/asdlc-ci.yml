@@ -44,7 +44,8 @@ jobs:
       - name: semgrep
         run: |
           pip install semgrep
-          semgrep --config p/python --config p/flask --sarif --output semgrep.sarif --json --output-file semgrep.json
+          semgrep --config p/python --config p/flask --json -o semgrep.json
+          semgrep --config p/python --config p/flask --sarif -o semgrep.sarif
           python scripts/gate_semgrep.py semgrep.json
       - name: Upload semgrep findings
         if: always()
