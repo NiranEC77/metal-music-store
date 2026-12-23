@@ -191,3 +191,37 @@ def add_to_cart(item: dict) -> list:
 # Backwards-compatible names used by the demo test suite. This is the only
 # function the historical demo test suite calls before it imports the app.
 reset_cart = reset_store
+
+EXPIRED_CODE = "EXPIRED1"
+
+
+class PromoError(ValueError):
+    """Raised when a promo code is unknown, empty, or expired."""
+
+
+def valid_codes() -> list[str]:
+    return [code for code in PROMO_CODES if is_valid(code)]
+
+
+def validate_promo(code: str) -> dict:
+    normalized = (code or "").strip().upper()
+    if not normalized:
+        raise PromoError("empty promo code")
+    promo = get_promo(normalized)
+    if promo is None:
+        raise PromoError("unknown promo code")
+    if is_expired(normalized):
+        raise PromoError("expired promo code")
+    return promo
+
+
+def apply_promo(subtotal: float, code: str) -> dict:
+    validate_promo(code)
+    return quote(subtotal, code)
+
+
+def quote_total(subtotal: float, percent_off: float) -> tuple[float, float]:
+    if subtotal < 0:
+        raise ValueError("negative subtotal")
+    discount = _round2(subtotal * float(percent_off) / 100.0)
+    return _round2(subtotal - discount), discount
