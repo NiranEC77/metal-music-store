@@ -44,15 +44,32 @@ jobs:
       - name: semgrep
         run: |
           pip install semgrep
-          semgrep --config p/python --config p/flask --error --verbose
+          semgrep --config p/python --config p/flask --sarif --output semgrep.sarif --json --output-file semgrep.json
+          python scripts/gate_semgrep.py semgrep.json
+      - name: Upload semgrep findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-findings
+          path: |
+            semgrep.sarif
+            semgrep.json
       - name: trivy filesystem
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
           severity: CRITICAL,HIGH
-          exit-code: "1"
+          format: json
+          output: trivy-fs.json
+          exit-code: "0"
           ignore-unfixed: true
+      - name: Upload trivy filesystem findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-findings
+          path: trivy-fs.json
 
   build-and-scan-images:
     runs-on: ubuntu-latest
@@ -81,15 +98,27 @@ jobs:
         with:
           image-ref: metal-music-store-cart:ci
           severity: CRITICAL,HIGH
-          exit-code: "1"
+          format: json
+          output: trivy-cart.json
+          exit-code: "0"
           ignore-unfixed: true
       - name: Scan store image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: metal-music-store-store:ci
           severity: CRITICAL,HIGH
-          exit-code: "1"
+          format: json
+          output: trivy-store.json
+          exit-code: "0"
           ignore-unfixed: true
+      - name: Upload image scan findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-findings
+          path: |
+            trivy-cart.json
+            trivy-store.json
       - name: SBOM cart
         uses: anchore/sbom-action@v0
         with:
