@@ -4,6 +4,10 @@ import math
 import os
 import requests
 import json
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from promo import quote as promo_quote_for  # noqa: E402
 
 
 def parse_price(raw) -> float:
@@ -217,9 +221,41 @@ def checkout():
     if not cart_items:
         return redirect(url_for('cart'))
     
-    total = sum(item[6] * item[5] for item in cart_items)
+    subtotal = sum(item[6] * item[5] for item in cart_items)
+    code = (request.args.get('code') or request.args.get('promo') or '').strip()
+    quoted = promo_quote_for(subtotal, code) if code else {
+        'subtotal': round(subtotal, 2),
+        'discount': 0.0,
+        'total': round(subtotal, 2),
+        'code': '',
+        'valid': False,
+    }
+    total = quoted['total']
     
-    return render_template_string(CHECKOUT_HTML, cart_items=cart_items, total=total)
+    return render_template_string(
+        CHECKOUT_HTML,
+        cart_items=cart_items,
+        total=total,
+        subtotal=quoted['subtotal'],
+        discount=quoted['discount'],
+        promo_code=quoted['code'],
+        promo_valid=quoted['valid'],
+        promo_error=('Promo code rejected' if code and not quoted['valid'] else None),
+    )
+
+
+@app.route('/promo_quote')
+def promo_quote():
+    session_id = request.args.get('session_id') or session.get('session_id') or ''
+    code = request.args.get('code') or ''
+    with sqlite3.connect(CART_DB_PATH) as conn:
+        c = conn.cursor()
+        cart_items = c.execute(
+            'SELECT * FROM cart_items WHERE session_id = ? ORDER BY created_at DESC',
+            (session_id,),
+        ).fetchall()
+    subtotal = sum(item[6] * item[5] for item in cart_items)
+    return jsonify(promo_quote_for(subtotal, code))
 
 @app.route('/process_payment', methods=['POST'])
 def process_payment():
@@ -918,6 +954,25 @@ CHECKOUT_HTML = '''
                     <span>${{"%.2f"|format(item[5] * item[6])}}</span>
                 </div>
                 {% endfor %}
+                <div class="order-total">
+                    <span>Subtotal:</span>
+                    <span>${{"%.2f"|format(subtotal if subtotal is defined else total)}}</span>
+                </div>
+                {% if promo_valid %}
+                <div class="order-total">
+                    <span>Promo {{ promo_code }}:</span>
+                    <span>-${{"%.2f"|format(discount)}}</span>
+                </div>
+                {% endif %}
+                {% if promo_error %}
+                <div class="error-message">{{ promo_error }}</div>
+                {% endif %}
+                <form method="get" action="/checkout">
+                    <input type="hidden" name="session_id" value="{{ request.args.get('session_id') or '' }}">
+                    <label for="promo">Promo code</label>
+                    <input type="text" id="promo" name="code" value="{{ promo_code or '' }}" placeholder="METAL10">
+                    <button type="submit">Apply</button>
+                </form>
                 <div class="order-total">
                     <span>Total:</span>
                     <span>${{"%.2f"|format(total)}}</span>
