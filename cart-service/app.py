@@ -1,8 +1,16 @@
 from flask import Flask, render_template_string, request, redirect, url_for, session, jsonify
 import sqlite3
+import math
 import os
 import requests
 import json
+
+
+def parse_price(raw) -> float:
+    price = float(raw)
+    if not math.isfinite(price) or price < 0:
+        raise ValueError("invalid price")
+    return price
 
 app = Flask(__name__)
 app.secret_key = 'cart-secret-key-here'
@@ -29,6 +37,10 @@ def init_cart_db():
         conn.commit()
 
 init_cart_db()
+
+@app.route('/health')
+def health():
+    return jsonify({'status': 'ok', 'service': 'cart'}), 200
 
 @app.route('/')
 def cart():
@@ -72,7 +84,7 @@ def add_to_cart():
     # Get album details from form data (sent by store service)
     album_name = request.form.get('album_name')
     artist = request.form.get('artist')
-    price = float(request.form.get('price', 0))
+    price = parse_price(request.form.get('price', 0))
     cover_url = request.form.get('cover_url', '')
     
     # If album details not provided, try to get from store service

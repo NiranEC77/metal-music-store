@@ -1,9 +1,17 @@
 from flask import Flask, render_template_string, request, redirect, url_for, send_from_directory, session, jsonify
 import psycopg2
 import psycopg2.extras
+import math
 import os
 import requests
 from werkzeug.utils import secure_filename
+
+
+def parse_price(raw) -> float:
+    price = float(raw)
+    if not math.isfinite(price) or price < 0:
+        raise ValueError("invalid price")
+    return price
 
 app = Flask(__name__, static_folder='static', static_url_path='/static')
 app.secret_key = 'your-secret-key-here'  # Required for sessions
@@ -1414,6 +1422,10 @@ ADMIN_HTML = '''
 '''
 
 # --- Routes ---
+@app.route('/health')
+def health():
+    return jsonify({'status': 'ok', 'service': 'store'}), 200
+
 @app.route('/')
 def index():
     with get_db_connection() as conn:
@@ -1430,7 +1442,7 @@ def index():
 def add_album():
     name = request.form['name']
     artist = request.form['artist']
-    price = float(request.form['price'])
+    price = parse_price(request.form['price'])
     cover_url = request.form.get('cover_url', '').strip()
     cover_file = request.files.get('cover_file')
     cover_path = ''
