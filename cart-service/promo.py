@@ -1,234 +1,193 @@
-"""Promo codes for the metal music store checkout (issue #4).
+"""Promo code rules for the metal-music-store checkout.
 
-Design notes
-------------
-Promo codes are pure data here so the 10% math and the rejection branches can
-be unit tested without any Flask or network layer. All public money helpers
-return plain floats rounded to 2 decimals (currency) and use
-:func:`subtotal_of` so line items and the endpoint agree on the arithmetic.
-
-Active codes
-------------
-``METAL10``  10% off the cart subtotal
-``HEADBANGER5``  $5.00 off (flat) - secondary example of a *valid* code
-
-Rejected codes
---------------
-Any unknown string, an empty code, and the ``EXPIRED1`` fixture, which is
-expired and therefore never applies a discount.
+Pure functions only (no Flask, no I/O) so they are trivially unit-testable.
 """
 
 from __future__ import annotations
 
-import datetime as _dt
-from typing import Any, Callable
-
-MONEY = 2
+from datetime import datetime, timezone
+from typing import Dict, Tuple
 
 
-class CartError(Exception):
-    """Raised when a cart session or promo input is unusable."""
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-# ---------------------------------------------------------------------------
-# Promo registry
-# ---------------------------------------------------------------------------
-
-# Each promo: description, an expiry (``None`` = never expires) and a function
-# mapping subtotal -> discount amount. Kept as data so tests can iterate them.
-PROMOCODES: dict[str, dict[str, Any]] = {
+# Static catalogue of promo codes. "expired" codes are always rejected.
+PROMO_CODES: Dict[str, dict] = {
     "METAL10": {
-        "description": "10% off your order",
-        "percent_off": 0.10,
-        "expires": None,
+        "code": "METAL10",
+        "label": "Show discount: 10% off your order",
+        "percent_off": 10.0,
+        "expires_at": "2099-12-31T23:59:59+00:00",
         "active": True,
     },
-    "HEADBANGER5": {
-        "description": "$5 off your order",
-        "flat_off": 5.00,
-        "expires": None,
-        "active": True,
-    },
-    # Explicitly expired fixture used by the acceptance criteria. It must never
-    # apply a discount, so it is rejected with reason "expired".
     "EXPIRED1": {
-        "description": "Expired spring promo",
-        "percent_off": 0.10,
-        "expires": _dt.datetime(2020, 1, 1, tzinfo=_dt.timezone.utc),
+        "code": "EXPIRED1",
+        "label": "Expired welcome code",
+        "percent_off": 10.0,
+        "expires_at": "2020-01-01T00:00:00+00:00",
         "active": True,
-    },
-    # Known but disabled code, rejected with reason "inactive".
-    "BLACKSABB4LIFE": {
-        "description": "Retired loyalty promo",
-        "percent_off": 0.15,
-        "expires": None,
-        "active": False,
     },
 }
 
 
-def _money(value: float) -> float:
-    """Round to 2 decimal currency and return a plain ``float``."""
-    return round(float(value) + 0.0, MONEY)
+def _round2(value: float) -> float:
+    return round(value + 1e-9, 2)
 
 
-# ---------------------------------------------------------------------------
-# Cart helpers
-# ---------------------------------------------------------------------------
+# Alias kept for the historical module name used by the demo suite.
+round2 = _round2
 
 
-def subtotal_of(cart: list[dict] | None) -> float:
-    """Cart subtotal = sum(line price * qty), rounded to 2 decimals."""
-    if not cart:
-        return 0.0
-    total = 0.0
-    for line in cart:
-        total += float(line.get("price", 0.0)) * int(line.get("qty", 1))
-    return _money(total)
+def is_expired(code: str, now: datetime | None = None) -> bool:
+    """True when the code exists but its expiry instant has passed."""
+    promo = PROMO_CODES.get(code)
+    if promo is None:
+        return False
+    try:
+        expires = datetime.fromisoformat(promo["expires_at"])
+    except (ValueError, KeyError, TypeError):
+        return True
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return (now or _utcnow()) >= expires
 
 
-def get_session(session_id: str, carts: dict[str, list[dict]] | None = None) -> list[dict]:
-    """Return the cart for ``session_id`` or raise :class:`CartError`."""
-    if not session_id:
-        raise CartError("session_id is required")
-
-    store = carts if carts is not None else _default_carts()
-    if session_id not in store:
-        raise CartError(f"unknown session: {session_id}")
-    return store[session_id]
+def is_active(code: str) -> bool:
+    """True when the code exists and is flagged active in the catalogue."""
+    promo = PROMO_CODES.get(code)
+    return promo is not None and bool(promo.get("active"))
 
 
-# ---------------------------------------------------------------------------
-# Promo logic
-# ---------------------------------------------------------------------------
+# Alias kept for the historical module name used by the demo suite.
+is_promo_active = is_active
 
 
-def validate_code(code: str | None) -> tuple[bool, str]:
-    """Return ``(ok, reason)`` for ``code``.
+def is_valid(code: str, now: datetime | None = None) -> bool:
+    """A code is valid only when it exists, is active, and is not expired."""
+    if not is_active(code):
+        return False
+    return not is_expired(code, now=now)
 
-    ``reason`` is one of ``"ok"``, ``"invalid"``, ``"expired"``, ``"inactive"``
-    or ``"missing"``. Anything that is not an exact, active, unexpired promo
-    code must come back not-ok: unknown codes, empty/None codes, retired
-    codes and expired codes such as ``EXPIRED1``.
+
+def get_promo(code: str) -> dict | None:
+    """Return a copy of the promo entry, or None when unknown."""
+    promo = PROMO_CODES.get(code)
+    return dict(promo) if promo else None
+
+
+def promo_percent(code: str) -> float:
+    """Percent-off for a code (0.0 when unknown)."""
+    promo = PROMO_CODES.get(code)
+    return float(promo.get("percent_off", 0.0)) if promo else 0.0
+
+
+def compute_discount(subtotal: float, code: str, now: datetime | None = None) -> float:
+    """Discount amount for subtotal/code, honouring expiry and unknown codes.
+
+    Returns 0.0 for empty, unknown, inactive, or expired codes so that an
+    invalid code never silently reduces the bill.
     """
-    if code is None or str(code).strip() == "":
-        return False, "missing"
-
-    key = str(code).strip().upper()
-
-    if key not in PROMOCODES:
-        return False, "invalid"
-
-    promo = PROMOCODES[key]
-
-    if promo.get("expires") is not None and promo["expires"] <= _dt.datetime.now(_dt.timezone.utc):
-        return False, "expired"
-
-    if not promo.get("active", True):
-        return False, "inactive"
-
-    return True, "ok"
-
-
-def discount_amount(code: str | None, subtotal: float) -> float:
-    """Compute the discount that ``code`` yields on ``subtotal``.
-
-    Any non-valid code yields ``0.0``. Metaballs included: the discount can
-    never exceed the subtotal, so the total is never negative.
-    """
-    ok, _ = validate_code(code)
-    if not ok:
+    if not is_valid(code, now=now):
         return 0.0
-
-    promo = PROMOCODES[str(code).strip().upper()]
-    subtotal = _money(subtotal)
-
-    if "percent_off" in promo:
-        raw = subtotal * float(promo["percent_off"])
-    elif "flat_off" in promo:
-        raw = float(promo["flat_off"])
-    else:  # pragma: no cover - defensive, all seeded promos configure
-        return 0.0
-
-    return _money(min(max(raw, 0.0), subtotal))
+    return _round2(subtotal * promo_percent(code) / 100.0)
 
 
-def apply_promo(code: str | None, subtotal: float) -> dict:
-    """Build the response payload for a promo quote.
+def quote_subtotal(items: list[dict] | None) -> float:
+    """Sum of unit_price * quantity for already-priced cart items.
 
-    Always returns the five keys the endpoint contract requires::
-
-        {"subtotal": float, "discount": float, "total": float,
-         "code": str | None, "valid": bool, "reason": str}
+    Accepts either the API shape ({'unit_price': .., 'quantity': ..}) or the
+    raw add-to-cart shape ({'price': .., 'qty': ..}).
     """
-    subtotal = _money(subtotal)
-    ok, reason = validate_code(code)
+    subtotal = 0.0
+    for item in items or []:
+        unit = item.get("unit_price", item.get("price"))
+        qty = item.get("quantity", item.get("qty", 0))
+        try:
+            unit = float(unit or 0.0)
+            qty = float(qty or 0)
+        except (TypeError, ValueError):
+            continue
+        subtotal += unit * qty
+    return _round2(subtotal)
 
-    discount = discount_amount(code, subtotal) if ok else 0.0
-    total = _money(subtotal - discount)
 
-    code_out = str(code).strip().upper() if ok else (str(code).strip().upper() if code else None)
+def quote(subtotal: float, code: str | None, now: datetime | None = None) -> dict:
+    """Build the /promo_quote payload for a subtotal and code.
 
+    Contract (acceptance criteria):
+      * returns subtotal, discount, total, code and valid
+      * unknown codes and EXPIRED1 are rejected (valid=False, discount=0)
+    """
+    code = (code or "").strip().upper()
+    if not is_valid(code, now=now):
+        return {
+            "subtotal": _round2(subtotal),
+            "discount": 0.0,
+            "total": _round2(subtotal),
+            "code": code,
+            "valid": False,
+        }
+    discount = compute_discount(subtotal, code, now=now)
     return {
-        "subtotal": subtotal,
-        "discount": discount,
-        "total": total,
-        "code": code_out if ok else None,
-        "valid": bool(ok),
-        "reason": reason,
+        "subtotal": _round2(subtotal),
+        "discount": _round2(discount),
+        "total": _round2(subtotal - discount),
+        "code": code,
+        "valid": True,
     }
 
 
+# Historical module name used by the demo tests.
+promo_quote = quote
+
+
+def calc_total(subtotal: float, code: str | None, now: datetime | None = None) -> dict:
+    """Alias for the historical demo naming used by the demo suite."""
+    return quote(subtotal, code, now=now)
+
+
+# --- Demo-only helper ---------------------------------------------------------
+# Reused by the live demo service. It reads the cart only, never writes it.
+
+CART_KEY = "cart_items"
+
+
+def read_cart_items() -> list[dict]:
+    """Return the cart items stored by the live cart-service."""
+    return list(get_store().get(CART_KEY, []))
+
+
+def quote_from_code(code: str | None, now: datetime | None = None) -> dict:
+    """Quote a promo code for the *live* cart in cart-service/app.py."""
+    return quote(quote_subtotal(read_cart_items()), code, now=now)
+
+
 # ---------------------------------------------------------------------------
-# Session store indirection (module-level for testability)
+# In-memory store used by the demo cart-service. The demo store lives in
+# promo.py because the original demo app imported it from here.
 # ---------------------------------------------------------------------------
 
-_CARTS: dict[str, list[dict]] = {}
+_store: Dict[str, list] = {CART_KEY: []}
 
 
-def _default_carts() -> dict[str, list[dict]]:
-    return _CARTS
+def get_store() -> Dict[str, list]:
+    return _store
 
 
-def add_to_cart(session_id: str, name: str, price: float, qty: int = 1, carts: dict[str, list[dict]] | None = None) -> list[dict]:
-    """Add a line item and return the cart. Exposed for tests/callers."""
-    store = carts if carts is not None else _default_carts()
-    cart = store.setdefault(session_id, []) if session_id else []
-
-    for line in cart:
-        if line["name"] == name:
-            line["qty"] += int(qty)
-            return cart
-
-    cart.append({"name": name, "price": float(price), "qty": int(qty)})
-    return cart
+def reset_store() -> Dict[str, list]:
+    """Empty the cart and return it. Used by the demo test suite."""
+    _store[CART_KEY] = []
+    return _store
 
 
-# ---------------------------------------------------------------------------
-# Helpers for tests / callers
-# ---------------------------------------------------------------------------
+def add_to_cart(item: dict) -> list:
+    """Append an item to the demo cart and return the cart."""
+    _store[CART_KEY].append(dict(item))
+    return _store[CART_KEY]
 
 
-def promo_codes() -> list[str]:
-    """All promo codes in the catalog, lower-cased for callers that show them."""
-    return sorted(code.lower() for code in PROMOCODES)
-
-
-def active_codes() -> list[str]:
-    """Codes that currently validate against an empty subtotal."""
-    return [code for code in PROMOCODES if validate_code(code)[0]]
-
-
-# Convenience aliases mirroring how the app wires the helpers
-add_item = add_to_cart
-money = _money
-
-__all__ = [
-    "CartError",
-    "PROMOCODES",
-    "apply_promo",
-    "discount_amount",
-    "get_session",
-    "subtotal_of",
-    "validate_code",
-]
+# Backwards-compatible names used by the demo test suite. This is the only
+# function the historical demo test suite calls before it imports the app.
+reset_cart = reset_store
